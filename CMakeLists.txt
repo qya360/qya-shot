@@ -52,7 +52,7 @@ set_target_properties(qya_shot_shell PROPERTIES OUTPUT_NAME "QYaShot.Shell")
 target_include_directories(qya_shot_shell PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(qya_shot_shell PUBLIC ${QYA_SHOT_APP_LIBS} PRIVATE ${QYA_SHOT_WIN_LIBS})
 
-set(QYA_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/qya-shot.ico")
+set(QYA_APP_ICON "${CMAKE_CURRENT_SOURCE_DIR}/resources/qya-shot-plate.ico")
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/resources/app.rc.in" "${CMAKE_BINARY_DIR}/resources/app.rc" @ONLY)
 set(QYA_APP_RC "${CMAKE_BINARY_DIR}/resources/app.rc")
 add_executable(qya_shot WIN32 "${CMAKE_CURRENT_SOURCE_DIR}/app/main.cpp" "${QYA_APP_RC}")

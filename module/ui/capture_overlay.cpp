@@ -366,6 +366,8 @@ void CaptureOverlay::reset()
     imeComposition_.clear();
     autoTargets_.clear();
     autoTargetIndex_ = 0;
+    hasAutoQuery_ = false;
+    pendingRightCancel_ = false;
     pendingAutoTarget_ = Rect{};
     pendingAutoTargetValid_ = false;
     hoveredHit_ = ToolbarHit{};
@@ -414,36 +416,49 @@ void CaptureOverlay::onMouseLeave()
     hoveredHit_ = ToolbarHit{};
     autoTargets_.clear();
     autoTargetIndex_ = 0;
+    hasAutoQuery_ = false;
     invalidate();
 }
 
 void CaptureOverlay::refreshAutoTargets()
 {
     if (hasSelection_ || dragMode_ == DragMode::SelectDrag || !pointerInside_ || !autoTargetProvider_) {
-        if (!hasSelection_ && autoTargets_.empty()) {
-            return;
-        }
         if (hasSelection_) {
             autoTargets_.clear();
             autoTargetIndex_ = 0;
+            hasAutoQuery_ = false;
         }
         return;
     }
-    autoTargets_.clear();
+    // While the cursor stays inside the current target, avoid re-querying on every
+    // pixel. This keeps the highlighted region stable instead of flashing between
+    // empty and detected states during rapid pointer movement.
+    if (hasAutoQuery_ && !autoTargets_.empty()) {
+        const Rect current = currentAutoTarget();
+        if (current.contains(cursor_) && std::fabs(cursor_.x - lastAutoQuery_.x) < 14.0f &&
+            std::fabs(cursor_.y - lastAutoQuery_.y) < 14.0f) {
+            return;
+        }
+    }
     const std::vector<Rect> found = autoTargetProvider_(cursor_);
     const Rect bounds{ 0.0f, 0.0f, width(), height() };
+    std::vector<Rect> next;
+    next.reserve(std::min<std::size_t>(found.size(), 8));
     for (const Rect& rect : found) {
         if (rect.empty() || rect.width < 4.0f || rect.height < 4.0f) {
             continue;
         }
         const Rect clipped = rect.intersected(bounds);
         if (!clipped.empty() && clipped.width >= 4.0f && clipped.height >= 4.0f) {
-            autoTargets_.push_back(clipped);
+            next.push_back(clipped);
         }
-        if (autoTargets_.size() >= 8) {
+        if (next.size() >= 8) {
             break;
         }
     }
+    autoTargets_ = std::move(next);
+    lastAutoQuery_ = cursor_;
+    hasAutoQuery_ = true;
     if (autoTargets_.empty()) {
         autoTargetIndex_ = 0;
     } else {
@@ -1051,6 +1066,12 @@ void CaptureOverlay::onMouseDown(Event& event)
     }
     if (event.button != MouseButton::Left) {
         event.handled = true;
+        if (event.button == MouseButton::Right) {
+            // Defer cancellation until the right button is released so the overlay
+            // still owns the input when Windows dispatches the matching mouse-up.
+            pendingRightCancel_ = true;
+            return;
+        }
         if (dragMode_ != DragMode::None) {
             cancelCurrentDrag();
         }
@@ -1132,7 +1153,19 @@ void CaptureOverlay::onMouseDown(Event& event)
 
 void CaptureOverlay::onMouseUp(Event& event)
 {
-    if (finished_ || event.button != MouseButton::Left) {
+    if (finished_) {
+        return;
+    }
+    if (event.button != MouseButton::Left) {
+        event.handled = true;
+        if (event.button == MouseButton::Right && pendingRightCancel_) {
+            pendingRightCancel_ = false;
+            finishTextEditing(false);
+            if (onCancel_) {
+                finished_ = true;
+                onCancel_();
+            }
+        }
         return;
     }
     event.handled = true;
@@ -1348,24 +1381,6 @@ bool CaptureOverlay::caretRect(Rect& pageRect) const
     return true;
 }
 
-bool CaptureOverlay::usesBigCursor(const Point& point) const
-{
-    if (finished_ || textEditing_) {
-        return false;
-    }
-    if (!hasSelection_) {
-        return true;
-    }
-    const ToolbarLayout layout = computeToolbar();
-    if (layout.mainRect.contains(point) || (layout.hasProps && layout.propRect.contains(point))) {
-        return false;
-    }
-    if (selection_.contains(point) && (activeTool_ == CaptureTool::Select || activeTool_ == CaptureTool::Text)) {
-        return false;
-    }
-    return true;
-}
-
 CursorShape CaptureOverlay::cursorAt(const Point& point) const
 {
     if (finished_) {
@@ -1388,7 +1403,7 @@ CursorShape CaptureOverlay::cursorAt(const Point& point) const
             }
         }
     }
-    return usesBigCursor(point) ? CursorShape::Hidden : CursorShape::Crosshair;
+    return CursorShape::BigCrosshair;
 }
 
 void CaptureOverlay::onKeyDown(Event& event)
@@ -2341,32 +2356,28 @@ void CaptureOverlay::paintSelf(Painter& painter)
     }
 
     Rect activeRect;
-    bool hasActiveRect = false;
     bool isAutoPreview = false;
     if (hasSelection_) {
         activeRect = selection_;
-        hasActiveRect = true;
     } else if (dragMode_ == DragMode::SelectDrag) {
         activeRect = selection_;
-        hasActiveRect = true;
     } else if (!hasDraft_) {
         const Rect autoTarget = currentAutoTarget();
         if (!autoTarget.empty()) {
             activeRect = autoTarget;
-            hasActiveRect = true;
             isAutoPreview = true;
         }
     }
 
     const Color dim = Color::rgba(7, 11, 18, 128);
-    if (hasActiveRect) {
+    // The initial capture surface stays at full brightness so region recognition
+    // can be read clearly. Dimming appears only after an actual selection exists.
+    if (hasSelection_ || dragMode_ == DragMode::SelectDrag) {
         const Rect a = clampRect(activeRect, w, h);
         painter.fillRect(Rect{ 0.0f, 0.0f, w, std::max(0.0f, a.y) }, dim);
         painter.fillRect(Rect{ 0.0f, a.bottom(), w, std::max(0.0f, h - a.bottom()) }, dim);
         painter.fillRect(Rect{ 0.0f, a.y, std::max(0.0f, a.x), a.height }, dim);
         painter.fillRect(Rect{ a.right(), a.y, std::max(0.0f, w - a.right()), a.height }, dim);
-    } else {
-        painter.fillRect(Rect{ 0.0f, 0.0f, w, h }, dim);
     }
 
     if (hasSelection_) {
@@ -2410,15 +2421,6 @@ void CaptureOverlay::paintSelf(Painter& painter)
         paintSelectionChrome(painter, activeRect, false, true);
     }
 
-    if (pointerInside_ && !finished_ && usesBigCursor(cursor_)) {
-        const float cx = std::clamp(cursor_.x, 0.0f, w);
-        const float cy = std::clamp(cursor_.y, 0.0f, h);
-        const float arm = 18.0f;
-        // Large capture crosshair: compact solid black lines, no guide lines or white core.
-        const Color cross = Color::rgb(0, 0, 0);
-        painter.strokeLine(Point{ cx - arm, cy }, Point{ cx + arm, cy }, cross, 2.0f);
-        painter.strokeLine(Point{ cx, cy - arm }, Point{ cx, cy + arm }, cross, 2.0f);
-    }
     if (!colorCopiedText_.empty()) {
         const Size measured = painter.measureText(colorCopiedText_, 12.0f, FontWeight::SemiBold);
         const Rect pill{ std::clamp((w - measured.width - 36.0f) * 0.5f, 12.0f, std::max(12.0f, w - 180.0f)),

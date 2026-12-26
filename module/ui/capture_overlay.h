@@ -114,7 +114,6 @@ private:
     void paintSelectionBadge(Painter& painter) const;
     void paintSelectionBadgeIdleTag(Painter& painter, const Rect& rect, bool autoTarget) const;
     void paintWatermark(Painter& painter, const Rect& target, const Rect& logicalSelection) const;
-    bool usesBigCursor(const Point& point) const;
 
     void refreshAutoTargets();
     Rect currentAutoTarget() const;
@@ -191,6 +190,9 @@ private:
 
     std::vector<Rect> autoTargets_;
     int autoTargetIndex_ = 0;
+    Point lastAutoQuery_{ 0.0f, 0.0f };
+    bool hasAutoQuery_ = false;
+    bool pendingRightCancel_ = false;
     Rect pendingAutoTarget_;
     bool pendingAutoTargetValid_ = false;
 
